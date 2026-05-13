@@ -34,8 +34,24 @@ const DOC_KIND_QUERY_HINTS: Array<{ docKind: KnowledgeDocKind; keywords: string[
   { docKind: 'deployed-contracts', keywords: ['address', 'deployed', 'deployment', 'contract address'] },
   { docKind: 'contract', keywords: ['contract', 'function', 'method', 'abi'] },
   { docKind: 'integration', keywords: ['integration', 'sdk', 'cursor', 'langchain', 'vercel ai sdk', 'n8n', 'open web-ui'] },
+  { docKind: 'reference', keywords: ['available models', 'list models', 'model list', 'models endpoint', 'active models', 'model ids', 'model names'] },
+  { docKind: 'guide', keywords: ['available models', 'viewing models', 'how to view models', 'active models'] },
+  { docKind: 'overview', keywords: ['model pricing', 'models pricing', 'model price', 'input price', 'output price', 'per million tokens', 'per 1 million tokens'] },
   { docKind: 'faq', keywords: ['faq', 'question', 'how do i'] },
   { docKind: 'proposal', keywords: ['proposal', 'mrc', 'draft', 'pending'] },
+]
+
+const MODEL_CATALOG_SOURCE_BOOSTS: Array<{ pathIncludes: string; boost: number }> = [
+  { pathIncludes: '/documentation/models', boost: 0.34 },
+  { pathIncludes: '/api-reference/models/list', boost: 0.32 },
+  { pathIncludes: '/documentation/how-to/viewing-models', boost: 0.24 },
+  { pathIncludes: '/api-reference/models/all-models', boost: 0.18 },
+]
+
+const MODEL_PRICING_SOURCE_BOOSTS: Array<{ pathIncludes: string; boost: number }> = [
+  { pathIncludes: '/documentation/models/pricing', boost: 0.4 },
+  { pathIncludes: '/documentation/models/rate-limits', boost: 0.2 },
+  { pathIncludes: '/documentation/models', boost: 0.08 },
 ]
 
 function withTimeout(url: string) {
@@ -290,12 +306,100 @@ function hashText(text: string) {
 
 function inferDomainsFromQuery(query: string) {
   const lowerQuery = query.toLowerCase()
-  return DOMAIN_QUERY_HINTS.filter(({ keywords }) => keywords.some(keyword => lowerQuery.includes(keyword))).map(({ domain }) => domain).slice(0, 2)
+  const inferredDomains = DOMAIN_QUERY_HINTS.filter(({ keywords }) =>
+    keywords.some(keyword => lowerQuery.includes(keyword)),
+  ).map(({ domain }) => domain)
+
+  if (isModelCatalogQuery(query) || isModelPricingQuery(query)) {
+    return uniqueValues<KnowledgeDomain>(['api', 'marketplace', ...inferredDomains]).slice(0, 2)
+  }
+
+  return inferredDomains.slice(0, 2)
 }
 
 function inferDocKindsFromQuery(query: string) {
   const lowerQuery = query.toLowerCase()
-  return DOC_KIND_QUERY_HINTS.filter(({ keywords }) => keywords.some(keyword => lowerQuery.includes(keyword))).map(({ docKind }) => docKind).slice(0, 3)
+  const inferredDocKinds = DOC_KIND_QUERY_HINTS.filter(({ keywords }) =>
+    keywords.some(keyword => lowerQuery.includes(keyword)),
+  ).map(({ docKind }) => docKind)
+
+  if (isModelPricingQuery(query)) {
+    return uniqueValues<KnowledgeDocKind>(['overview', 'reference', ...inferredDocKinds]).slice(0, 3)
+  }
+
+  if (isModelCatalogQuery(query)) {
+    return uniqueValues<KnowledgeDocKind>(['reference', 'guide', 'overview', ...inferredDocKinds]).slice(0, 3)
+  }
+
+  return inferredDocKinds.slice(0, 3)
+}
+
+function uniqueValues<T extends string>(values: T[]) {
+  return Array.from(new Set(values))
+}
+
+function isModelCatalogQuery(query: string) {
+  const lowerQuery = query.toLowerCase()
+  const mentionsModels = /\bmodels?\b/.test(lowerQuery)
+  const asksForPricing = isModelPricingQuery(query)
+  const asksForCatalog =
+    lowerQuery.includes('available') ||
+    lowerQuery.includes('list') ||
+    lowerQuery.includes('supported') ||
+    lowerQuery.includes('active') ||
+    lowerQuery.includes('model ids') ||
+    lowerQuery.includes('model names') ||
+    lowerQuery.includes('what models') ||
+    lowerQuery.includes('which models')
+  const mentionsInferenceApi =
+    lowerQuery.includes('inference gateway') ||
+    lowerQuery.includes('api gateway') ||
+    lowerQuery.includes('inference api') ||
+    lowerQuery.includes('morpheus api') ||
+    lowerQuery.includes('models endpoint') ||
+    lowerQuery.includes('/models')
+
+  return !asksForPricing && mentionsModels && asksForCatalog && mentionsInferenceApi
+}
+
+function isModelPricingQuery(query: string) {
+  const lowerQuery = query.toLowerCase()
+  const mentionsModel =
+    /\bmodels?\b/.test(lowerQuery) ||
+    /\b(glm|kimi|qwen|llama|minimax|gemma|mistral|venice|hermes|arcee|gpt-oss)/.test(lowerQuery)
+  const asksForPricing =
+    lowerQuery.includes('pricing') ||
+    lowerQuery.includes('price') ||
+    lowerQuery.includes('cost') ||
+    lowerQuery.includes('input price') ||
+    lowerQuery.includes('output price') ||
+    lowerQuery.includes('per million') ||
+    lowerQuery.includes('per 1 million')
+
+  return mentionsModel && asksForPricing
+}
+
+function getModelCatalogSourceBoost(path?: string) {
+  if (!path) {
+    return 0
+  }
+
+  const lowerPath = path.toLowerCase()
+
+  if (lowerPath.includes('/documentation/models/pricing') || lowerPath.includes('/documentation/models/rate-limits')) {
+    return 0
+  }
+
+  return MODEL_CATALOG_SOURCE_BOOSTS.find(({ pathIncludes }) => lowerPath.includes(pathIncludes))?.boost ?? 0
+}
+
+function getModelPricingSourceBoost(path?: string) {
+  if (!path) {
+    return 0
+  }
+
+  const lowerPath = path.toLowerCase()
+  return MODEL_PRICING_SOURCE_BOOSTS.find(({ pathIncludes }) => lowerPath.includes(pathIncludes))?.boost ?? 0
 }
 
 function inferProtocolFromQuery(query: string) {
@@ -495,6 +599,8 @@ export async function queryKnowledgeBase({
   const appliedDocKinds = preferredDocKinds?.length ? preferredDocKinds : inferDocKindsFromQuery(query)
   const appliedProtocol = protocolHint || inferProtocolFromQuery(query)
   const appliedVersion = versionHint || inferVersionFromQuery(query)
+  const isModelCatalogRequest = isModelCatalogQuery(query)
+  const isModelPricingRequest = isModelPricingQuery(query)
 
   const retriever = currentIndex.asRetriever({
     similarityTopK: Math.max((topK || config.topK) * 4, 12),
@@ -504,66 +610,74 @@ export async function queryKnowledgeBase({
   const seen = new Set<string>()
   const sources = nodes
     .map(node => {
-    const metadata = node.node.metadata as Record<string, string>
-    const excerpt = buildExcerpt(node.node.getContent(MetadataMode.NONE))
+      const metadata = node.node.metadata as Record<string, string>
+      const excerpt = buildExcerpt(node.node.getContent(MetadataMode.NONE))
 
-    if (!excerpt) {
-      return null
-    }
+      if (!excerpt) {
+        return null
+      }
 
-    const semanticScore = node.score ?? 0
-    const domain = metadata.domain as KnowledgeDomain | undefined
-    const docKind = metadata.docKind as KnowledgeDocKind | undefined
-    const protocol = metadata.protocol || undefined
-    const version = metadata.version || undefined
+      const semanticScore = node.score ?? 0
+      const domain = metadata.domain as KnowledgeDomain | undefined
+      const docKind = metadata.docKind as KnowledgeDocKind | undefined
+      const protocol = metadata.protocol || undefined
+      const version = metadata.version || undefined
 
-    let weightedScore = semanticScore
+      let weightedScore = semanticScore
 
-    if (domain && appliedDomains.includes(domain)) {
-      weightedScore += 0.18
-    }
+      if (domain && appliedDomains.includes(domain)) {
+        weightedScore += 0.18
+      }
 
-    if (docKind && appliedDocKinds.includes(docKind)) {
-      weightedScore += 0.12
-    }
+      if (docKind && appliedDocKinds.includes(docKind)) {
+        weightedScore += 0.12
+      }
 
-    if (protocol && appliedProtocol && protocol === appliedProtocol) {
-      weightedScore += 0.12
-    }
+      if (protocol && appliedProtocol && protocol === appliedProtocol) {
+        weightedScore += 0.12
+      }
 
-    if (version && appliedVersion && version === appliedVersion) {
-      weightedScore += 0.08
-    }
+      if (version && appliedVersion && version === appliedVersion) {
+        weightedScore += 0.08
+      }
 
-    if (appliedDocKinds.includes('changelog') && docKind === 'contract') {
-      weightedScore += 0.04
-    }
+      if (appliedDocKinds.includes('changelog') && docKind === 'contract') {
+        weightedScore += 0.04
+      }
 
-    if (appliedDomains.includes('api') && metadata.sourceType === 'apidocs') {
-      weightedScore += 0.06
-    }
+      if (appliedDomains.includes('api') && metadata.sourceType === 'apidocs') {
+        weightedScore += 0.06
+      }
 
-    const sourceKey = `${metadata.url || ''}::${excerpt}`
+      if (isModelCatalogRequest) {
+        weightedScore += getModelCatalogSourceBoost(metadata.path)
+      }
 
-    if (seen.has(sourceKey)) {
-      return null
-    }
+      if (isModelPricingRequest) {
+        weightedScore += getModelPricingSourceBoost(metadata.path)
+      }
 
-    seen.add(sourceKey)
+      const sourceKey = `${metadata.url || ''}::${excerpt}`
 
-    return {
-      title: metadata.title || titleFromUrl(metadata.url || 'https://mor.org'),
-      url: metadata.url || 'https://mor.org',
-      excerpt,
-      score: weightedScore,
-      sourceType: (metadata.sourceType as SourceType) || 'github',
-      path: metadata.path || undefined,
-      domain,
-      docKind,
-      protocol,
-      version,
-    }
-  })
+      if (seen.has(sourceKey)) {
+        return null
+      }
+
+      seen.add(sourceKey)
+
+      return {
+        title: metadata.title || titleFromUrl(metadata.url || 'https://mor.org'),
+        url: metadata.url || 'https://mor.org',
+        excerpt,
+        score: weightedScore,
+        sourceType: (metadata.sourceType as SourceType) || 'github',
+        path: metadata.path || undefined,
+        domain,
+        docKind,
+        protocol,
+        version,
+      }
+    })
     .filter((source): source is NonNullable<typeof source> => Boolean(source))
     .sort((left, right) => (right.score ?? 0) - (left.score ?? 0))
     .slice(0, topK || config.topK)
