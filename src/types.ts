@@ -1,5 +1,28 @@
 export type SourceType = 'apidocs' | 'gitbook' | 'github'
 
+export type KnowledgeDomain =
+  | 'api'
+  | 'infohub'
+  | 'tokenomics'
+  | 'marketplace'
+  | 'smart-contracts'
+  | 'builders'
+  | 'mrc'
+  | 'security'
+  | 'faq'
+  | 'github'
+
+export type KnowledgeDocKind =
+  | 'overview'
+  | 'guide'
+  | 'reference'
+  | 'contract'
+  | 'changelog'
+  | 'deployed-contracts'
+  | 'integration'
+  | 'proposal'
+  | 'faq'
+
 export interface KnowledgeDocument {
   id: string
   title: string
@@ -7,6 +30,10 @@ export interface KnowledgeDocument {
   text: string
   sourceType: SourceType
   path?: string
+  domain: KnowledgeDomain
+  docKind: KnowledgeDocKind
+  protocol?: string
+  version?: string
 }
 
 export interface QuerySource {
@@ -16,6 +43,19 @@ export interface QuerySource {
   score?: number
   sourceType: SourceType
   path?: string
+  domain?: KnowledgeDomain
+  docKind?: KnowledgeDocKind
+  protocol?: string
+  version?: string
+}
+
+export interface QueryRequest {
+  query: string
+  topK?: number
+  domainHints?: KnowledgeDomain[]
+  preferredDocKinds?: KnowledgeDocKind[]
+  protocolHint?: string
+  versionHint?: string
 }
 
 export interface QueryResult {
@@ -25,4 +65,8 @@ export interface QueryResult {
   totalSources: number
   warning?: string
   ingestedAt?: string
+  appliedDomains?: KnowledgeDomain[]
+  appliedDocKinds?: KnowledgeDocKind[]
+  appliedProtocol?: string
+  appliedVersion?: string
 }

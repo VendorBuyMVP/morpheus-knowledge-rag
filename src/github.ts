@@ -53,6 +53,20 @@ function isSupportedRepoDocument(path: string) {
   )
 }
 
+function classifyGithubDocKind(path: string): KnowledgeDocument['docKind'] {
+  const lowerPath = path.toLowerCase()
+
+  if (lowerPath.includes('changelog')) {
+    return 'changelog'
+  }
+
+  if (lowerPath.includes('readme')) {
+    return 'overview'
+  }
+
+  return 'reference'
+}
+
 async function fetchJson<T>(url: string) {
   const response = await fetch(url, {
     headers: githubHeaders(),
@@ -108,6 +122,10 @@ export async function loadGithubKnowledgeDocuments(): Promise<KnowledgeDocument[
         text,
         sourceType: 'github',
         path: file.path,
+        domain: 'github',
+        docKind: classifyGithubDocKind(file.path),
+        protocol: undefined,
+        version: undefined,
       })
     }
   }

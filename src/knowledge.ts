@@ -4,7 +4,7 @@ import { XMLParser } from 'fast-xml-parser'
 
 import { config } from './config.js'
 import { loadGithubKnowledgeDocuments } from './github.js'
-import type { KnowledgeDocument, QueryResult, SourceType } from './types.js'
+import type { KnowledgeDocKind, KnowledgeDocument, KnowledgeDomain, QueryRequest, QueryResult, SourceType } from './types.js'
 
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
@@ -15,6 +15,28 @@ let currentIndex: VectorStoreIndex | null = null
 let currentDocuments = 0
 let lastIngestedAt: string | undefined
 let currentSourceHashes: Record<string, string> = {}
+
+const DOMAIN_QUERY_HINTS: Array<{ domain: KnowledgeDomain; keywords: string[] }> = [
+  { domain: 'api', keywords: ['api', 'auth', 'authentication', 'sdk', 'model', 'models', 'rate limit', 'pricing', 'embedding', 'chat completion', 'tool calling', 'vision'] },
+  { domain: 'tokenomics', keywords: ['tokenomics', 'mor utility', 'emissions', 'capital contract', 'tcm', 'techno capital machine', 'referral', 'pol', 'protocol-owned liquidity', 'capital provider'] },
+  { domain: 'marketplace', keywords: ['marketplace', 'api gateway', 'inference marketplace', 'gateway'] },
+  { domain: 'smart-contracts', keywords: ['contract', 'contracts', 'deployed contract', 'changelog', 'version', 'solidity', 'distribution protocol', 'builders protocol', 'oft', 'mor20'] },
+  { domain: 'builders', keywords: ['builder', 'builders', 'subnet', 'stakers', 'builder api', 'builder emissions', 'agent forge'] },
+  { domain: 'mrc', keywords: ['mrc', 'proposal', 'draft', 'pending', 'closed proposal', 'governance proposal'] },
+  { domain: 'security', keywords: ['audit', 'bug bounty', 'security', 'protection fund'] },
+  { domain: 'faq', keywords: ['faq', 'frequently asked', 'liquidity question'] },
+  { domain: 'infohub', keywords: ['what is morpheus', 'morpheus eras', 'contributors', 'governance', 'use cases', 'infohub'] },
+  { domain: 'github', keywords: ['repository', 'repo', 'github', 'source code', 'implementation'] },
+]
+
+const DOC_KIND_QUERY_HINTS: Array<{ docKind: KnowledgeDocKind; keywords: string[] }> = [
+  { docKind: 'changelog', keywords: ['latest', 'version', 'changelog', 'upgraded', 'migration'] },
+  { docKind: 'deployed-contracts', keywords: ['address', 'deployed', 'deployment', 'contract address'] },
+  { docKind: 'contract', keywords: ['contract', 'function', 'method', 'abi'] },
+  { docKind: 'integration', keywords: ['integration', 'sdk', 'cursor', 'langchain', 'vercel ai sdk', 'n8n', 'open web-ui'] },
+  { docKind: 'faq', keywords: ['faq', 'question', 'how do i'] },
+  { docKind: 'proposal', keywords: ['proposal', 'mrc', 'draft', 'pending'] },
+]
 
 function withTimeout(url: string) {
   const controller = new AbortController()
@@ -104,6 +126,118 @@ function classifySource(url: string): SourceType {
   return 'github'
 }
 
+function classifyDomain(url: string, sourceType: SourceType): KnowledgeDomain {
+  if (sourceType === 'github') {
+    return 'github'
+  }
+
+  const pathname = new URL(url).pathname.toLowerCase()
+
+  if (pathname.startsWith('/api-reference') || pathname.startsWith('/documentation/')) {
+    return 'api'
+  }
+
+  if (pathname.startsWith('/builders')) {
+    return 'builders'
+  }
+
+  if (pathname.startsWith('/tokenomics')) {
+    return 'tokenomics'
+  }
+
+  if (pathname.startsWith('/morpheus-inference-marketplace')) {
+    return 'marketplace'
+  }
+
+  if (pathname.startsWith('/smart-contracts')) {
+    return 'smart-contracts'
+  }
+
+  if (pathname.startsWith('/mrc')) {
+    return 'mrc'
+  }
+
+  if (pathname.startsWith('/security-audits')) {
+    return 'security'
+  }
+
+  if (pathname.startsWith('/faqs')) {
+    return 'faq'
+  }
+
+  return 'infohub'
+}
+
+function classifyDocKind(url: string, domain: KnowledgeDomain): KnowledgeDocKind {
+  const pathname = new URL(url).pathname.toLowerCase()
+
+  if (pathname.includes('/changelog')) {
+    return 'changelog'
+  }
+
+  if (pathname.includes('/deployed-contracts')) {
+    return 'deployed-contracts'
+  }
+
+  if (pathname.includes('/contracts/')) {
+    return 'contract'
+  }
+
+  if (pathname.includes('/integrations/')) {
+    return 'integration'
+  }
+
+  if (domain === 'mrc') {
+    return 'proposal'
+  }
+
+  if (domain === 'faq') {
+    return 'faq'
+  }
+
+  if (pathname.includes('/guides/') || pathname.includes('/get-started/') || pathname.includes('/how-to/')) {
+    return 'guide'
+  }
+
+  if (pathname.includes('/api-reference/')) {
+    return 'reference'
+  }
+
+  return 'overview'
+}
+
+function inferProtocol(url: string) {
+  const pathname = new URL(url).pathname.toLowerCase()
+
+  if (pathname.includes('/builders-protocol')) {
+    return 'builders-protocol'
+  }
+
+  if (pathname.includes('/distribution-protocol')) {
+    return 'distribution-protocol'
+  }
+
+  if (pathname.includes('/compute-protocol')) {
+    return 'compute-protocol'
+  }
+
+  if (pathname.includes('/mor-oft')) {
+    return 'mor-oft'
+  }
+
+  if (pathname.includes('/mor-20')) {
+    return 'mor20'
+  }
+
+  return undefined
+}
+
+function inferVersion(url: string) {
+  const pathname = new URL(url).pathname.toLowerCase()
+  const match = pathname.match(/\/(v\d+)(?:-protocol)?\b/)
+  return match?.[1]
+}
+
 function titleFromUrl(url: string) {
   const pathname = new URL(url).pathname.replace(/\.md$/, '')
   const slug = pathname.split('/').filter(Boolean).pop() || 'home'
@@ -154,6 +288,39 @@ function hashText(text: string) {
   return hash.toString(16)
 }
 
+function inferDomainsFromQuery(query: string) {
+  const lowerQuery = query.toLowerCase()
+  return DOMAIN_QUERY_HINTS.filter(({ keywords }) => keywords.some(keyword => lowerQuery.includes(keyword))).map(({ domain }) => domain).slice(0, 2)
+}
+
+function inferDocKindsFromQuery(query: string) {
+  const lowerQuery = query.toLowerCase()
+  return DOC_KIND_QUERY_HINTS.filter(({ keywords }) => keywords.some(keyword => lowerQuery.includes(keyword))).map(({ docKind }) => docKind).slice(0, 3)
+}
+
+function inferProtocolFromQuery(query: string) {
+  const lowerQuery = query.toLowerCase()
+
+  if (lowerQuery.includes('builders protocol') || lowerQuery.includes('builders contract')) {
+    return 'builders-protocol'
+  }
+
+  if (lowerQuery.includes('distribution protocol') || lowerQuery.includes('depositpool') || lowerQuery.includes('distributor')) {
+    return 'distribution-protocol'
+  }
+
+  if (lowerQuery.includes('compute protocol')) {
+    return 'compute-protocol'
+  }
+
+  return undefined
+}
+
+function inferVersionFromQuery(query: string) {
+  const match = query.toLowerCase().match(/\bv(\d+)\b/)
+  return match ? `v${match[1]}` : undefined
+}
+
 async function loadWebsiteKnowledgeDocuments(): Promise<KnowledgeDocument[]> {
   const apidocsUrls = await collectSitemapUrls(config.apidocsSitemapUrl)
   const gitbookUrls = await collectSitemapUrls(config.gitbookSitemapUrl)
@@ -193,13 +360,20 @@ async function loadWebsiteKnowledgeDocuments(): Promise<KnowledgeDocument[]> {
       continue
     }
 
+    const sourceType = classifySource(url)
+    const domain = classifyDomain(url, sourceType)
+
     documents.push({
       id: fetchedUrl,
       title: titleFromUrl(fetchedUrl),
       url: url.replace(/\.md$/, ''),
       text: normalizedText,
-      sourceType: classifySource(url),
+      sourceType,
       path: new URL(url).pathname,
+      domain,
+      docKind: classifyDocKind(url, domain),
+      protocol: inferProtocol(url),
+      version: inferVersion(url),
     })
   }
 
@@ -228,6 +402,10 @@ function toLlamaDocument(document: KnowledgeDocument) {
       url: document.url,
       sourceType: document.sourceType,
       path: document.path || '',
+      domain: document.domain,
+      docKind: document.docKind,
+      protocol: document.protocol || '',
+      version: document.version || '',
     },
   })
 }
@@ -294,7 +472,14 @@ export async function refreshKnowledgeBase() {
   }
 }
 
-export async function queryKnowledgeBase(query: string, topK?: number): Promise<QueryResult> {
+export async function queryKnowledgeBase({
+  query,
+  topK,
+  domainHints,
+  preferredDocKinds,
+  protocolHint,
+  versionHint,
+}: QueryRequest): Promise<QueryResult> {
   if (!currentIndex) {
     return {
       query,
@@ -306,8 +491,13 @@ export async function queryKnowledgeBase(query: string, topK?: number): Promise<
     }
   }
 
+  const appliedDomains = domainHints?.length ? domainHints : inferDomainsFromQuery(query)
+  const appliedDocKinds = preferredDocKinds?.length ? preferredDocKinds : inferDocKindsFromQuery(query)
+  const appliedProtocol = protocolHint || inferProtocolFromQuery(query)
+  const appliedVersion = versionHint || inferVersionFromQuery(query)
+
   const retriever = currentIndex.asRetriever({
-    similarityTopK: topK || config.topK,
+    similarityTopK: Math.max((topK || config.topK) * 4, 12),
   })
 
   const nodes = await retriever.retrieve({ query })
@@ -319,6 +509,38 @@ export async function queryKnowledgeBase(query: string, topK?: number): Promise<
 
     if (!excerpt) {
       return null
+    }
+
+    const semanticScore = node.score ?? 0
+    const domain = metadata.domain as KnowledgeDomain | undefined
+    const docKind = metadata.docKind as KnowledgeDocKind | undefined
+    const protocol = metadata.protocol || undefined
+    const version = metadata.version || undefined
+
+    let weightedScore = semanticScore
+
+    if (domain && appliedDomains.includes(domain)) {
+      weightedScore += 0.18
+    }
+
+    if (docKind && appliedDocKinds.includes(docKind)) {
+      weightedScore += 0.12
+    }
+
+    if (protocol && appliedProtocol && protocol === appliedProtocol) {
+      weightedScore += 0.12
+    }
+
+    if (version && appliedVersion && version === appliedVersion) {
+      weightedScore += 0.08
+    }
+
+    if (appliedDocKinds.includes('changelog') && docKind === 'contract') {
+      weightedScore += 0.04
+    }
+
+    if (appliedDomains.includes('api') && metadata.sourceType === 'apidocs') {
+      weightedScore += 0.06
     }
 
     const sourceKey = `${metadata.url || ''}::${excerpt}`
@@ -333,12 +555,18 @@ export async function queryKnowledgeBase(query: string, topK?: number): Promise<
       title: metadata.title || titleFromUrl(metadata.url || 'https://mor.org'),
       url: metadata.url || 'https://mor.org',
       excerpt,
-      score: node.score,
+      score: weightedScore,
       sourceType: (metadata.sourceType as SourceType) || 'github',
       path: metadata.path || undefined,
+      domain,
+      docKind,
+      protocol,
+      version,
     }
   })
     .filter((source): source is NonNullable<typeof source> => Boolean(source))
+    .sort((left, right) => (right.score ?? 0) - (left.score ?? 0))
+    .slice(0, topK || config.topK)
 
   return {
     query,
@@ -346,6 +574,10 @@ export async function queryKnowledgeBase(query: string, topK?: number): Promise<
     sources,
     totalSources: sources.length,
     ingestedAt: lastIngestedAt,
+    appliedDomains,
+    appliedDocKinds,
+    appliedProtocol,
+    appliedVersion,
   }
 }
 

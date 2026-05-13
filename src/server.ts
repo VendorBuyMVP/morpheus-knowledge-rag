@@ -3,7 +3,33 @@ import express from 'express'
 import { z } from 'zod'
 
 import { config } from './config.js'
+import type { KnowledgeDocKind, KnowledgeDomain } from './types.js'
 import { getKnowledgeBaseStatus, ingestKnowledgeBase, queryKnowledgeBase, refreshKnowledgeBase } from './knowledge.js'
+
+const domainEnumValues = [
+  'api',
+  'infohub',
+  'tokenomics',
+  'marketplace',
+  'smart-contracts',
+  'builders',
+  'mrc',
+  'security',
+  'faq',
+  'github',
+] as const satisfies readonly KnowledgeDomain[]
+
+const docKindEnumValues = [
+  'overview',
+  'guide',
+  'reference',
+  'contract',
+  'changelog',
+  'deployed-contracts',
+  'integration',
+  'proposal',
+  'faq',
+] as const satisfies readonly KnowledgeDocKind[]
 
 const app = express()
 
@@ -45,6 +71,10 @@ app.post('/query', async (request, response) => {
   const schema = z.object({
     query: z.string().min(1),
     topK: z.number().int().min(1).max(12).optional(),
+    domainHints: z.array(z.enum(domainEnumValues)).min(1).max(2).optional(),
+    preferredDocKinds: z.array(z.enum(docKindEnumValues)).min(1).max(3).optional(),
+    protocolHint: z.string().min(1).max(64).optional(),
+    versionHint: z.string().min(1).max(32).optional(),
   })
 
   const parsed = schema.safeParse(request.body)
@@ -58,7 +88,7 @@ app.post('/query', async (request, response) => {
   }
 
   try {
-    const result = await queryKnowledgeBase(parsed.data.query, parsed.data.topK)
+    const result = await queryKnowledgeBase(parsed.data)
     response.json(result)
   } catch (error) {
     response.status(500).json({
