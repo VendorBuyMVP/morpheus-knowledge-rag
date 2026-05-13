@@ -1,0 +1,17 @@
+name: Weekly knowledge refresh
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger refresh endpoint
+        env:
+          RAG_REFRESH_URL: ${{ secrets.RAG_REFRESH_URL }}
+        run: |
+          test -n "$RAG_REFRESH_URL"
+          curl --fail --show-error --silent -X POST "$RAG_REFRESH_URL/refresh" -H "Content-Type: application/json"

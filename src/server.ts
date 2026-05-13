@@ -3,7 +3,7 @@ import express from 'express'
 import { z } from 'zod'
 
 import { config } from './config.js'
-import { getKnowledgeBaseStatus, ingestKnowledgeBase, queryKnowledgeBase } from './knowledge.js'
+import { getKnowledgeBaseStatus, ingestKnowledgeBase, queryKnowledgeBase, refreshKnowledgeBase } from './knowledge.js'
 
 const app = express()
 
@@ -25,6 +25,18 @@ app.post('/ingest', async (_request, response) => {
     response.status(500).json({
       ok: false,
       error: error instanceof Error ? error.message : 'Failed to ingest knowledge base.',
+    })
+  }
+})
+
+app.post('/refresh', async (_request, response) => {
+  try {
+    const result = await refreshKnowledgeBase()
+    response.json({ ok: true, ...result })
+  } catch (error) {
+    response.status(500).json({
+      ok: false,
+      error: error instanceof Error ? error.message : 'Failed to refresh knowledge base.',
     })
   }
 })

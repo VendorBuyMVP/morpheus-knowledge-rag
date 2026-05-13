@@ -14,6 +14,7 @@ const xmlParser = new XMLParser({
 let currentIndex: VectorStoreIndex | null = null
 let currentDocuments = 0
 let lastIngestedAt: string | undefined
+let currentSourceHashes: Record<string, string> = {}
 
 function withTimeout(url: string) {
   const controller = new AbortController()
@@ -143,6 +144,16 @@ function buildExcerpt(text: string) {
     .trim()
 }
 
+function hashText(text: string) {
+  let hash = 0
+
+  for (let index = 0; index < text.length; index += 1) {
+    hash = (hash * 31 + text.charCodeAt(index)) >>> 0
+  }
+
+  return hash.toString(16)
+}
+
 async function loadWebsiteKnowledgeDocuments(): Promise<KnowledgeDocument[]> {
   const apidocsUrls = await collectSitemapUrls(config.apidocsSitemapUrl)
   const gitbookUrls = await collectSitemapUrls(config.gitbookSitemapUrl)
@@ -195,6 +206,19 @@ async function loadWebsiteKnowledgeDocuments(): Promise<KnowledgeDocument[]> {
   return documents
 }
 
+async function collectKnowledgeDocuments() {
+  const [websiteDocuments, githubDocuments] = await Promise.all([
+    loadWebsiteKnowledgeDocuments(),
+    loadGithubKnowledgeDocuments(),
+  ])
+
+  return [...websiteDocuments, ...githubDocuments]
+}
+
+function buildSourceHashes(documents: KnowledgeDocument[]) {
+  return Object.fromEntries(documents.map(document => [document.url, hashText(document.text)]))
+}
+
 function toLlamaDocument(document: KnowledgeDocument) {
   return new Document({
     id_: document.id,
@@ -219,12 +243,8 @@ export async function ingestKnowledgeBase() {
     model: config.morpheusEmbedModel,
   })
 
-  const [websiteDocuments, githubDocuments] = await Promise.all([
-    loadWebsiteKnowledgeDocuments(),
-    loadGithubKnowledgeDocuments(),
-  ])
-
-  const allDocuments = [...websiteDocuments, ...githubDocuments]
+  const allDocuments = await collectKnowledgeDocuments()
+  currentSourceHashes = buildSourceHashes(allDocuments)
 
   currentIndex = await Settings.withEmbedModel(embedModel, async () =>
     VectorStoreIndex.fromDocuments(allDocuments.map(toLlamaDocument)),
@@ -236,6 +256,41 @@ export async function ingestKnowledgeBase() {
   return {
     documentCount: currentDocuments,
     ingestedAt: lastIngestedAt,
+  }
+}
+
+export async function refreshKnowledgeBase() {
+  const allDocuments = await collectKnowledgeDocuments()
+  const nextHashes = buildSourceHashes(allDocuments)
+  const changedUrls = Object.keys(nextHashes).filter(url => currentSourceHashes[url] !== nextHashes[url])
+  const removedUrls = Object.keys(currentSourceHashes).filter(url => !(url in nextHashes))
+
+  const hasChanges =
+    !currentIndex ||
+    changedUrls.length > 0 ||
+    removedUrls.length > 0 ||
+    Object.keys(currentSourceHashes).length !== Object.keys(nextHashes).length
+
+  if (!hasChanges) {
+    return {
+      updated: false,
+      checkedAt: new Date().toISOString(),
+      documentCount: currentDocuments,
+      ingestedAt: lastIngestedAt,
+      changedUrls: [],
+      removedUrls: [],
+    }
+  }
+
+  const result = await ingestKnowledgeBase()
+
+  return {
+    updated: true,
+    checkedAt: new Date().toISOString(),
+    documentCount: result.documentCount,
+    ingestedAt: result.ingestedAt,
+    changedUrls,
+    removedUrls,
   }
 }
 
@@ -299,5 +354,6 @@ export function getKnowledgeBaseStatus() {
     ready: Boolean(currentIndex),
     documentCount: currentDocuments,
     ingestedAt: lastIngestedAt,
+    trackedSources: Object.keys(currentSourceHashes).length,
   }
 }
