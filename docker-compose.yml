@@ -1,0 +1,7 @@
+services:
+  llamaindex-rag:
+    build: .
+    ports:
+      - '3401:3401'
+    env_file:
+      - .env
