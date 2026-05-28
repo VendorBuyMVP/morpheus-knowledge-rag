@@ -44,4 +44,5 @@ export const config = {
   topK: parseNumber(process.env.TOP_K, 6),
   githubMaxFilesPerRepo: parseNumber(process.env.GITHUB_MAX_FILES_PER_REPO, 50),
   requestTimeoutMs: parseNumber(process.env.REQUEST_TIMEOUT_MS, 20000),
+  queryTimeoutMs: parseNumber(process.env.QUERY_TIMEOUT_MS, 8000),
 }
